@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <title>Parking Pro: 50 Levels & Ranking</title>
+    <style>
+        body { background: #1a1a1a; color: #fff; text-align: center; font-family: 'Segoe UI', sans-serif; margin: 0; overflow: hidden; }
+        canvas { background: #333; border: 4px solid #444; border-radius: 8px; box-shadow: 0 0 20px #000; }
+        .ui-panel { display: flex; justify-content: center; align-items: center; gap: 15px; padding: 15px; background: #222; }
+        .btn { background: #444; color: white; border: none; padding: 8px 15px; cursor: pointer; border-radius: 5px; font-weight: bold; }
+        .btn:hover { background: #666; }
+        .status { color: #f1c40f; font-size: 1.2em; }
+        #ranking { position: absolute; right: 20px; top: 80px; background: rgba(0,0,0,0.8); padding: 15px; border-radius: 10px; width: 150px; text-align: left; }
+        .rank-item { font-size: 0.9em; margin-bottom: 5px; border-bottom: 1px solid #333; }
+    </style>
+</head>
+<body>
+    <div class="ui-panel">
+        <div>Fase: <span id="fase" class="status">1</span></div>
+        <div>Pontos: <span id="score" class="status">0</span></div>
+        <button class="btn" onclick="togglePause()" id="btnPause">PAUSE</button>
+        <button class="btn" onclick="toggleMute()" id="btnMute">🔈 MUTE</button>
+        <div id="msg" style="color: #2ecc71; font-weight: bold;">ESTACIONE!</div>
+    </div>
+
+    <div id="ranking">
+        <strong style="color: #f1c40f;">TOP 5 RANKING</strong>
+        <div id="rankingList"></div>
+    </div>
+
+    <canvas id="gameCanvas" width="800" height="500"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // Estado do Jogo
+        let game = { level: 1, score: 0, paused: false, muted: false, winDelay: 0 };
+        let car = { x: 60, y: 250, w: 45, h: 24, speed: 0, angle: 0, accel: 0.12, friction: 0.96, turn: 0.05 };
+        let slot = { x: 700, y: 100, w: 65, h: 38 };
+        let obstacles = [];
+        const keys = {};
+
+        // --- SISTEMA DE ÁUDIO (Sintetizado) ---
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function playSound(freq, type, duration, vol = 0.1) {
+            if (game.muted) return;
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + duration);
+        }
+
+        // --- RANKING ---
+        function updateRanking() {
+            let ranks = JSON.parse(localStorage.getItem('parkingRanks') || '[]');
+            ranks.push(game.score);
+            ranks.sort((a, b) => b - a);
+            ranks = [...new Set(ranks)].slice(0, 5);
+            localStorage.setItem('parkingRanks', JSON.stringify(ranks));
+            
+            const list = document.getElementById('rankingList');
+            list.innerHTML = ranks.map((s, i) => `<div class="rank-item">${i+1}º - ${s} pts</div>`).join('');
+        }
+
+        function initLevel() {
+            car.x = 60; car.y = 250; car.angle = 0; car.speed = 0;
+            slot.y = 50 + Math.random() * 400;
+            obstacles = [];
+            let count = Math.min(2 + Math.floor(game.level / 2), 15);
+            for (let i = 0; i < count; i++) {
+                obstacles.push({ x: 200 + Math.random() * 400, y: 20 + Math.random() * 450, w: 45, h: 24, color: `hsl(${Math.random()*360}, 50%, 50%)` });
+            }
+            document.getElementById('fase').innerText = game.level;
+        }
+
+        function togglePause() { 
+            game.paused = !game.paused; 
+            document.getElementById('btnPause').innerText = game.paused ? "RESUME" : "PAUSE";
+        }
+
+        function toggleMute() { 
+            game.muted = !game.muted; 
+            document.getElementById('btnMute').innerText = game.muted ? "🔇 MUTE" : "🔈 MUTE";
+        }
+
+        function drawCar(x, y, w, h, angle, color, isPlayer) {
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.rotate(angle);
+            ctx.fillStyle = color;
+            ctx.beginPath(); ctx.roundRect(-w/2, -h/2, w, h, 4); ctx.fill();
+            ctx.fillStyle = "#222"; ctx.fillRect(-w/8, -h/2+3, w/2, h-6); // Vidro
+            ctx.fillStyle = isPlayer ? "white" : "red";
+            ctx.fillRect(w/2-5, -h/2+2, 4, 5); ctx.fillRect(w/2-5, h/2-7, 4, 5); // Faróis
+            ctx.restore();
+        }
+
+        function update() {
+            if (game.paused) return;
+
+            if (keys['ArrowUp']) { car.speed += car.accel; if(Math.random() > 0.9) playSound(150, 'sawtooth', 0.1, 0.02); }
+            if (keys['ArrowDown']) car.speed -= car.accel;
+            
+            if (Math.abs(car.speed) > 0.1) {
+                const dir = car.speed > 0 ? 1 : -1;
+                if (keys['ArrowLeft']) car.angle -= car.turn * dir;
+                if (keys['ArrowRight']) car.angle += car.turn * dir;
+            }
+
+            car.speed *= car.friction;
+            car.x += Math.cos(car.angle) * car.speed;
+            car.y += Math.sin(car.angle) * car.speed;
+
+            // Colisões
+            if (car.x<0 || car.x>800 || car.y<0 || car.y>500) reset();
+            obstacles.forEach(obs => {
+                if (Math.hypot(car.x - obs.x, car.y - obs.y) < 30) reset();
+            });
+
+            // Lógica de Vaga
+            const inSlot = car.x > slot.x && car.x < slot.x + slot.w && car.y > slot.y && car.y < slot.y + slot.h;
+            const aligned = Math.abs(car.angle % Math.PI) < 0.15;
+            
+            if (inSlot && aligned && Math.abs(car.speed) < 0.1) {
+                game.winDelay++;
+                if (game.winDelay > 40) {
+                    playSound(600, 'sine', 0.3, 0.1);
+                    game.score += 100 * game.level;
+                    document.getElementById('score').innerText = game.score;
+                    game.level++;
+                    game.winDelay = 0;
+                    updateRanking();
+                    initLevel();
+                }
+            } else { game.winDelay = 0; }
+        }
+
+        function reset() {
+            playSound(100, 'square', 0.2, 0.1);
+            car.x = 60; car.y = 250; car.speed = 0; car.angle = 0;
+            document.getElementById('msg').innerText = "BATEU!";
+            setTimeout(() => document.getElementById('msg').innerText = "ESTACIONE!", 1000);
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            // Vaga
+            ctx.strokeStyle = game.winDelay > 0 ? "#2ecc71" : "#f1c40f";
+            ctx.lineWidth = 3;
+            ctx.strokeRect(slot.x, slot.y, slot.w, slot.h);
+
+            obstacles.forEach(obs => drawCar(obs.x, obs.y, obs.w, obs.h, 0, obs.color, false));
+            drawCar(car.x, car.y, car.w, car.h, car.angle, "#3498db", true);
+
+            update();
+            requestAnimationFrame(draw);
+        }
+
+        window.addEventListener('keydown', e => { keys[e.key] = true; if(audioCtx.state === 'suspended') audioCtx.resume(); });
+        window.addEventListener('keyup', e => keys[e.key] = false);
+
+        updateRanking();
+        initLevel();
+        draw();
+    </script>
+</body>
+</html>
